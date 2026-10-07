@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use crate::scrapper::create_path;
 use clap::{Parser, Subcommand};
@@ -35,13 +35,22 @@ pub enum Program {
         #[arg(short, long, default_value = None, required = false)]
         day: Option<u8>,
     },
-    PcapParser,
+
+    PcapParser {
+        /// Path of the PCAP file
+        #[arg(short = 'p', long = "path")]
+        pcap_path: PathBuf,
+
+        /// Count of packets to be read. If zero, then all packets will be read
+        #[arg(short = 'c', long = "count", default_value_t = 0)]
+        count: usize,
+    },
 }
 
 impl Program {
     pub fn format(inst: &Program) -> Option<(String, String)> {
         match inst {
-            Program::PcapParser => None,
+            Program::PcapParser { pcap_path, count } => None,
             Program::Scrapper {
                 base_url,
                 base_output_path,
@@ -90,8 +99,12 @@ impl Program {
 
 /// Program to download and parse PCAP files from MAWILab
 #[derive(Parser, Debug)]
-#[command(version, about, long_about = None)]
+#[command(version="0.1.0", about, long_about = None)]
+#[command(author = "Pedro Rocha Horchulhack <pedro@prhrck.com>")]
 pub struct CLI {
+    #[arg(short, long)]
+    verbose: bool,
+
     /// Type of program
     #[command(subcommand)]
     program: Program,

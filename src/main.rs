@@ -61,8 +61,13 @@ async fn main() -> Result<(), scrapper::error::Error> {
             (url, output_path) = Program::format(&args.program()).unwrap();
             return scrapper::run(url, output_path).await;
         }
-        cli::Program::PcapParser => {
-            error!("Not implemented yet!");
+        cli::Program::PcapParser { pcap_path, count } => {
+            let mut file = std::fs::File::open(pcap_path).expect("Error opening file");
+            let (counter, flow_info) = parser::parse_file(file, count);
+
+            for k in flow_info.keys() {
+                println!("{} -> {:?}", k.id(), flow_info);
+            }
             return Ok(());
         }
     }
