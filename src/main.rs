@@ -8,17 +8,18 @@ use tokio::runtime::Builder;
 use tokio::task::JoinHandle;
 
 use log::{error, info};
+use env_logger::{Builder as LogBuilder, Env};
 
 mod cli;
 mod parser;
 mod scrapper;
 
+
 #[tokio::main]
 async fn main() -> Result<(), scrapper::error::Error> {
-    env_logger::builder()
-        .default_format()
-        .filter_level(log::LevelFilter::Info)
-        .init();
+    let e = Env::default().default_filter_or("info");
+    LogBuilder::from_env(e).default_format().init();
+    
     let args = cli::CLI::parse();
 
     match args.program() {
@@ -61,13 +62,16 @@ async fn main() -> Result<(), scrapper::error::Error> {
             (url, output_path) = Program::format(&args.program()).unwrap();
             return scrapper::run(url, output_path).await;
         }
-        cli::Program::PcapParser { pcap_path, count } => {
+        cli::Program::PcapParser {
+            pcap_path,
+            count,
+            output_path,
+        } => {
             let mut file = std::fs::File::open(pcap_path).expect("Error opening file");
             let (counter, flow_info) = parser::parse_file(file, count);
 
-            for k in flow_info.keys() {
-                println!("{} -> {:?}", k.id(), flow_info);
-            }
+            parser::serialize::serialize(output_path, flow_info);
+
             return Ok(());
         }
     }

@@ -44,13 +44,21 @@ pub enum Program {
         /// Count of packets to be read. If zero, then all packets will be read
         #[arg(short = 'c', long = "count", default_value_t = 0)]
         count: usize,
+
+        /// Path of the csv file
+        #[arg(short = 'o', long = "output")]
+        output_path: PathBuf,
     },
 }
 
 impl Program {
     pub fn format(inst: &Program) -> Option<(String, String)> {
         match inst {
-            Program::PcapParser { pcap_path, count } => None,
+            Program::PcapParser {
+                pcap_path,
+                count,
+                output_path,
+            } => None,
             Program::Scrapper {
                 base_url,
                 base_output_path,
