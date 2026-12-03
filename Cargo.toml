@@ -12,6 +12,7 @@ pcap-parser = { version = "0.17.0", features = ["data"] }
 pnet = "0.35.0"
 reqwest = "0.13.5"
 serde = { version = "1.0.229", features = ["derive"] }
+serde_test = "1.0.177"
 tokio = { version = "1.53.1", features = ["full"] }
 
 [profile.release]

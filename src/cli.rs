@@ -1,7 +1,13 @@
 use std::{path::PathBuf, sync::Arc};
-
-use crate::scrapper::create_path;
+use crate::parser;
+use crate::scrapper::{create_path, run};
 use clap::{Parser, Subcommand};
+use tokio::runtime::Runtime;
+use tokio::task::JoinHandle;
+
+pub trait Execute {
+    fn execute(&self);
+}
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum Program {
@@ -129,4 +135,61 @@ impl CLI {
     pub fn num_threads(&self) -> usize {
         self.max_threads
     }
+}
+
+impl Execute for CLI {
+    fn execute(&self) {
+        match self.program() {
+            Program::Scrapper {
+                base_url,
+                base_output_path,
+                whole_year,
+                year,
+                month,
+                day,
+            } => {
+            let mut url: String = String::new();
+            let mut output_path: String = String::new();
+            let runtime = Runtime::new().expect("Error while creating runtime");
+            runtime.block_on(async {
+                if whole_year {
+                    let bu: Arc<String> = Arc::new(base_url.clone());
+                    let bo: Arc<String> = Arc::new(base_output_path.clone());
+                    let mut handles: Vec<JoinHandle<()>> = Vec::new();
+    
+                    for month in 1..=12 {
+                        let bu1 = bu.clone();
+                        let bo1 = bo.clone();
+                        let url: String;
+                        let output_path: String;
+                        (url, output_path) = Program::format_custom(bu1, bo1, year, month as u8, day);
+                        let t = tokio::spawn(async move {
+                            let _ = run(url, output_path).await;
+                        });
+    
+                        handles.push(t);
+                    }
+    
+                    for h in handles {
+                        let _ = h.await;
+                    }
+                } else {
+                    (url, output_path) = Program::format(&self.program()).unwrap();
+                    let _ = run(url, output_path).await;
+                }
+            });
+        }
+
+        Program::PcapParser {
+            pcap_path,
+            count,
+            output_path,
+        } => {
+            let file = std::fs::File::open(pcap_path).expect("Error opening file");
+            let (_, flow_info) = parser::parse_file(file, count);
+
+            parser::serialize::serialize(output_path, flow_info);
+        }
+    }
+}
 }
