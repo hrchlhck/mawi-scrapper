@@ -1,7 +1,11 @@
-use std::{path::PathBuf, sync::Arc};
 use crate::parser;
 use crate::scrapper::{create_path, run};
+use crate::parser::utils::count_frames;
+
 use clap::{Parser, Subcommand};
+use log::info;
+use std::io::Seek;
+use std::{path::PathBuf, sync::Arc};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
@@ -44,7 +48,7 @@ pub enum Program {
 
     PcapParser {
         /// Path of the PCAP file
-        #[arg(short = 'p', long = "path")]
+        #[arg(short = 'i')]
         pcap_path: PathBuf,
 
         /// Count of packets to be read. If zero, then all packets will be read
@@ -52,8 +56,12 @@ pub enum Program {
         count: usize,
 
         /// Path of the csv file
-        #[arg(short = 'o', long = "output")]
+        #[arg(short = 'o')]
         output_path: PathBuf,
+
+        /// Number of workers. Default: 4
+        #[arg(short='n', default_value_t=4)]
+        workers: usize
     },
 }
 
@@ -64,6 +72,7 @@ impl Program {
                 pcap_path,
                 count,
                 output_path,
+                workers,
             } => None,
             Program::Scrapper {
                 base_url,
@@ -148,48 +157,55 @@ impl Execute for CLI {
                 month,
                 day,
             } => {
-            let mut url: String = String::new();
-            let mut output_path: String = String::new();
-            let runtime = Runtime::new().expect("Error while creating runtime");
-            runtime.block_on(async {
-                if whole_year {
-                    let bu: Arc<String> = Arc::new(base_url.clone());
-                    let bo: Arc<String> = Arc::new(base_output_path.clone());
-                    let mut handles: Vec<JoinHandle<()>> = Vec::new();
-    
-                    for month in 1..=12 {
-                        let bu1 = bu.clone();
-                        let bo1 = bo.clone();
-                        let url: String;
-                        let output_path: String;
-                        (url, output_path) = Program::format_custom(bu1, bo1, year, month as u8, day);
-                        let t = tokio::spawn(async move {
-                            let _ = run(url, output_path).await;
-                        });
-    
-                        handles.push(t);
-                    }
-    
-                    for h in handles {
-                        let _ = h.await;
-                    }
-                } else {
-                    (url, output_path) = Program::format(&self.program()).unwrap();
-                    let _ = run(url, output_path).await;
-                }
-            });
-        }
+                let mut url: String = String::new();
+                let mut output_path: String = String::new();
+                let runtime = Runtime::new().expect("Error while creating runtime");
+                runtime.block_on(async {
+                    if whole_year {
+                        let bu: Arc<String> = Arc::new(base_url.clone());
+                        let bo: Arc<String> = Arc::new(base_output_path.clone());
+                        let mut handles: Vec<JoinHandle<()>> = Vec::new();
 
-        Program::PcapParser {
-            pcap_path,
-            count,
-            output_path,
-        } => {
-            let file = std::fs::File::open(pcap_path).expect("Error opening file");
-            let (_, flow_info) = parser::parse_file(file, count);
+                        for month in 1..=12 {
+                            let bu1 = bu.clone();
+                            let bo1 = bo.clone();
+                            let url: String;
+                            let output_path: String;
+                            (url, output_path) =
+                                Program::format_custom(bu1, bo1, year, month as u8, day);
+                            let t = tokio::spawn(async move {
+                                let _ = run(url, output_path).await;
+                            });
 
-            parser::serialize::serialize(output_path, flow_info);
+                            handles.push(t);
+                        }
+
+                        for h in handles {
+                            let _ = h.await;
+                        }
+                    } else {
+                        (url, output_path) = Program::format(&self.program()).unwrap();
+                        let _ = run(url, output_path).await;
+                    }
+                });
+            }
+
+            Program::PcapParser {
+                pcap_path,
+                count,
+                output_path,
+                workers,
+            } => {
+                let mut file = std::fs::File::open(&pcap_path).expect("Error opening file");
+                let n = count_frames(&file, count, workers);
+                
+                file.seek(std::io::SeekFrom::Start(0));
+
+                info!("Number of frames from {}: {}", pcap_path.to_str().unwrap(), n);
+                let (_, flow_info) = parser::parse_file(&file, count, n);
+
+                parser::serialize::serialize(output_path, flow_info);
+            }
         }
     }
-}
 }
