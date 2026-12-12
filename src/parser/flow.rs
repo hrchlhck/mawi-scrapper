@@ -1,5 +1,5 @@
 use fields::GetFields;
-use log::info;
+
 use pcap_parser::LegacyPcapBlock;
 use pnet::packet::icmp::IcmpPacket;
 use pnet::packet::ip::{IpNextHeaderProtocol, IpNextHeaderProtocols};
@@ -19,10 +19,11 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::Ipv4Addr as IPV4STD;
 
-use crate::parser::iat::IAT;
+use log::info;
 
-use super::flag_counter::FlagCounter;
-use super::wrappers::Ipv4Addr;
+use crate::parser::iat::IAT;
+use crate::parser::flag_counter::FlagCounter;
+use crate::parser::wrappers::Ipv4Addr;
 
 #[derive(Debug, PartialEq, Clone, Copy, Default)]
 enum Direction {
@@ -59,9 +60,10 @@ pub struct FlowInfo {
     pub iat_max: f32,
     pub iat_min: f32,
 
-    // Forward
     #[nested]
-    pub forward_flags: FlagCounter,
+    pub global_flags: FlagCounter,
+
+    // Forward
     pub forward_packets: u64,
     pub forward_bytes: u64,
     pub forward_header_bytes: u64,
@@ -73,10 +75,11 @@ pub struct FlowInfo {
     pub forward_iat_std: f32,
     pub forward_iat_max: f32,
     pub forward_iat_min: f32,
-
-    // Backward
+    
     #[nested]
-    pub backward_flags: FlagCounter,
+    pub forward_flags: FlagCounter,
+    
+    // Backward
     pub backward_packets: u64,
     pub backward_bytes: u64,
     pub backward_header_bytes: u64,
@@ -88,6 +91,9 @@ pub struct FlowInfo {
     pub backward_iat_std: f32,
     pub backward_iat_max: f32,
     pub backward_iat_min: f32,
+    
+    #[nested]
+    pub backward_flags: FlagCounter,
 
     #[skip]
     #[serde(skip)]
@@ -220,8 +226,8 @@ impl FlowInfo {
         self.hdr_bytes += p.get_header_length() as u64;
         self.num_packets += 1;
         self.mean_packet_size = self.bytes as f32 / self.num_packets as f32;
-        self.std_packet_size =
-            self.get_std(self.num_packets, self.mean_packet_size, pkt_len as f32);
+        self.std_packet_size = self.get_std(self.num_packets, self.mean_packet_size, pkt_len as f32);
+        self.global_flags = self.forward_flags + self.backward_flags;
     }
 
     fn update_flags(&mut self, p: &Ipv4Packet, flow_direction: Direction) {

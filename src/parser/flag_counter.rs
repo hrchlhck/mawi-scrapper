@@ -1,7 +1,7 @@
 use fields::GetFields;
 use pnet::packet::tcp::TcpPacket;
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
-use std::array::IntoIter;
+use std::{array::IntoIter, ops::{Add, AddAssign}};
 
 #[derive(Debug, Default, Hash, Eq, PartialEq, Clone, Copy, GetFields)]
 pub struct FlagCounter {
@@ -62,6 +62,36 @@ impl Serialize for FlagCounter {
     }
 }
 
+impl AddAssign for FlagCounter {
+    fn add_assign(&mut self, rhs: Self) {
+        self.cwr += rhs.cwr; 
+        self.ece += rhs.ece;
+        self.urg += rhs.urg;
+        self.ack += rhs.ack;
+        self.psh += rhs.psh;
+        self.rst += rhs.rst;
+        self.syn += rhs.syn;
+        self.fin += rhs.fin;
+    }
+}
+
+impl Add for FlagCounter {
+    type Output = FlagCounter;
+
+    fn add(self, rhs: Self) -> Self::Output {
+        FlagCounter {
+            cwr: self.cwr + rhs.cwr,
+            ece: self.ece + rhs.ece,
+            urg: self.urg + rhs.urg,
+            ack: self.ack + rhs.ack,
+            psh: self.psh + rhs.psh,
+            rst: self.rst + rhs.rst,
+            syn: self.syn + rhs.syn,
+            fin: self.fin + rhs.fin,
+        }
+    }
+}
+
 #[cfg(test)]
 /// Test module for `flag_counter.rs`
 mod test {
@@ -105,5 +135,16 @@ mod test {
 
             assert_eq!(got, desired_val);
         }
+    }
+
+    #[test]
+    fn test_sum_flags() {
+        let mut f1 = FlagCounter::new();
+        let mut f2 = FlagCounter::new();
+
+        f1.cwr = 1;
+        f2.cwr = 2;
+
+        assert_eq!(f1 + f2, FlagCounter{cwr: 3, ece: 0, psh: 0, urg: 0, rst: 0, ack: 0, syn: 0, fin: 0})
     }
 }

@@ -17,7 +17,8 @@ pub fn serialize(output_path: PathBuf, data: Vec<FlowInfo>) {
 
     if let Ok(mut w) = wtr.has_headers(false).from_path(&output_path) {
         // Writing headers
-        w.write_record(data[0].get_fields()).unwrap();
+        let fields = data[0].get_fields().collect::<Vec<String>>();
+        w.write_record(fields).unwrap();
 
         for v in data {
             if v.num_packets == 1 {
