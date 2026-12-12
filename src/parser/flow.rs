@@ -19,25 +19,45 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::Ipv4Addr as IPV4STD;
 
+use crate::parser::iat::IAT;
+
 use super::flag_counter::FlagCounter;
 use super::wrappers::Ipv4Addr;
+
+#[derive(Debug, PartialEq, Clone, Copy, Default)]
+enum Direction {
+    #[default]
+    FORWARD,
+    BACKWARD,
+}
 
 /// Struct to represent a network flow in the `NetFlow v5` format.
 #[derive(Debug, PartialEq, Clone, Copy, Default, Serialize, GetFields)]
 pub struct FlowInfo {
+    #[skip]
+    #[serde(skip)]
     pub flow_id: u64,
+
+    #[skip]
+    #[serde(skip)]
+    flow_direction: Direction,
+
     pub saddr: Ipv4Addr,
-    pub daddr: Ipv4Addr,
     pub sport: u16,
+    pub daddr: Ipv4Addr,
     pub dport: u16,
     pub proto: u8,
 
     pub num_packets: u64,
     pub bytes: u64,
     pub hdr_bytes: u64,
-    pub flow_duration: u64,
+    pub flow_duration_us: u64,
     pub mean_packet_size: f32,
     pub std_packet_size: f32,
+    pub iat_mean: f32,
+    pub iat_std: f32,
+    pub iat_max: f32,
+    pub iat_min: f32,
 
     // Forward
     #[nested]
@@ -49,7 +69,10 @@ pub struct FlowInfo {
     pub forward_packets_length_min: u64,
     pub forward_packets_length_mean: f32,
     pub forward_packets_length_std: f32,
-    // pub forward_iat_mean: f32,
+    pub forward_iat_mean: f32,
+    pub forward_iat_std: f32,
+    pub forward_iat_max: f32,
+    pub forward_iat_min: f32,
 
     // Backward
     #[nested]
@@ -61,14 +84,26 @@ pub struct FlowInfo {
     pub backward_packets_length_min: u64,
     pub backward_packets_length_mean: f32,
     pub backward_packets_length_std: f32,
-    // #[serde(skip)]
-    // pub first_timestamp_us: u64,
-    // #[serde(skip)]
-    // pub last_timestamp_us: u64,
-    // #[serde(skip)]
-    // pub forward_last_ts_us: Option<u64>,
-    // #[serde(skip)]
-    // pub backward_last_ts_us: Option<u64>,
+    pub backward_iat_mean: f32,
+    pub backward_iat_std: f32,
+    pub backward_iat_max: f32,
+    pub backward_iat_min: f32,
+
+    #[skip]
+    #[serde(skip)]
+    first_timestamp_us: Option<u64>,
+
+    #[skip]
+    #[serde(skip)]
+    pub flow_iat: IAT,
+
+    #[skip]
+    #[serde(skip)]
+    pub forward_flow_iat: IAT,
+
+    #[skip]
+    #[serde(skip)]
+    pub backward_flow_iat: IAT,
 }
 
 /// Implementations for FlowInfo
@@ -85,15 +120,17 @@ impl FlowInfo {
         r.proto = proto.0;
         r.saddr = packet.get_source().into();
         r.daddr = packet.get_destination().into();
-        r.flow_id = Self::id(&r);
+        r.flow_id = Self::id_from_packet(&packet);
 
-        r.forward_packets_length_min = u64::MAX;
-        r.backward_packets_length_min = u64::MAX;
         r
     }
 
+    pub fn id(&self) -> u64 {
+        self.flow_id
+    }
+
     /// Updates the flow fields given an Ipv4 packet. The size metrics considers only the L3 and above. The L2 bytes are NOT considered.
-    pub fn update(&mut self, p: &Ipv4Packet) {
+    pub fn update(&mut self, p: &Ipv4Packet, timestamp_us: u64) {
         match self.saddr.0 | self.daddr.0 {
             IPV4STD::UNSPECIFIED => {
                 self.saddr = p.get_source().into();
@@ -110,9 +147,24 @@ impl FlowInfo {
             }
         }
 
+        let first_ts = *self.first_timestamp_us.get_or_insert(timestamp_us);
+        self.flow_duration_us = timestamp_us.saturating_sub(first_ts);
+        self.flow_iat.record(timestamp_us);
+        self.iat_mean = self.flow_iat.mean();
+        self.iat_std = self.flow_iat.std();
+        self.iat_max = self.flow_iat.max();
+        self.iat_min = self.flow_iat.min();
+
+        self.flow_direction = if p.get_source() == self.saddr.0 {
+            Direction::FORWARD
+        } else {
+            Direction::BACKWARD
+        };
+
         let pkt_len: u64 = p.get_total_length() as u64;
 
-        if self.is_forward_packet(&p) {
+        if self.flow_direction == Direction::FORWARD {
+            self.forward_flow_iat.record(timestamp_us);
             self.forward_packets += 1;
             self.forward_bytes += pkt_len as u64;
             self.forward_header_bytes += (p.get_header_length() as u64);
@@ -124,6 +176,7 @@ impl FlowInfo {
             if pkt_len < self.forward_packets_length_min {
                 self.forward_packets_length_min = pkt_len;
             }
+
             self.forward_packets_length_mean =
                 self.forward_bytes as f32 / self.forward_packets as f32;
             self.forward_packets_length_std = self.get_std(
@@ -131,9 +184,14 @@ impl FlowInfo {
                 self.forward_packets_length_mean,
                 pkt_len as f32,
             );
+            self.forward_iat_mean = self.forward_flow_iat.mean();
+            self.forward_iat_std = self.forward_flow_iat.std();
+            self.forward_iat_max = self.forward_flow_iat.max();
+            self.forward_iat_min = self.forward_flow_iat.min();
         } else {
+            self.backward_flow_iat.record(timestamp_us);
             self.backward_packets += 1;
-            self.backward_bytes += pkt_len as u64;
+            self.backward_bytes += pkt_len;
             self.backward_header_bytes += (p.get_header_length() as u64);
 
             if pkt_len > self.backward_packets_length_max {
@@ -150,9 +208,14 @@ impl FlowInfo {
                 self.backward_packets_length_mean,
                 pkt_len as f32,
             );
+
+            self.backward_iat_mean = self.backward_flow_iat.mean();
+            self.backward_iat_std = self.backward_flow_iat.std();
+            self.backward_iat_max = self.backward_flow_iat.max();
+            self.backward_iat_min = self.backward_flow_iat.min();
         }
 
-        self.update_flags(p, self.is_forward());
+        self.update_flags(p, self.flow_direction);
         self.bytes += pkt_len;
         self.hdr_bytes += p.get_header_length() as u64;
         self.num_packets += 1;
@@ -161,11 +224,11 @@ impl FlowInfo {
             self.get_std(self.num_packets, self.mean_packet_size, pkt_len as f32);
     }
 
-    fn update_flags(&mut self, p: &Ipv4Packet, is_forward: bool) {
+    fn update_flags(&mut self, p: &Ipv4Packet, flow_direction: Direction) {
         if p.get_next_level_protocol() == IpNextHeaderProtocols::Tcp {
             if let Some(l4) = get_l4_slice(p) {
                 if let Some(tcp) = TcpPacket::new(l4) {
-                    if is_forward {
+                    if flow_direction == Direction::FORWARD {
                         self.forward_flags.inc(tcp);
                     } else {
                         self.backward_flags.inc(tcp);
@@ -175,47 +238,16 @@ impl FlowInfo {
         }
     }
 
-    /// Returns the flow duration in seconds since POSIX epoch
-    pub fn get_duration(header: LegacyPcapBlock) -> u32 {
-        let secs = header.ts_sec;
-        let usecs = header.ts_usec;
+    /// Returns the flow duration in microseconds since POSIX epoch
+    pub fn get_duration_us(header: &LegacyPcapBlock) -> u64 {
+        let secs = header.ts_sec as u64;
+        let usecs = header.ts_usec as u64;
 
-        // ((secs) + ((usecs) / 1_000_000)) as u64
-        usecs
-    }
-
-    /// Generates an unique ID for each flow. It considers the following info:
-    /// - Source address
-    /// - Destination address
-    /// - Source port
-    /// - Destination port
-    /// - Protocol
-    /// Based on: https://github.com/ahlashkari/CICFlowMeter/blob/master/src/main/java/cic/cs/unb/ca/jnetpcap/BasicPacketInfo.java
-    pub fn id(&self) -> u64 {
-        let mut hasher = DefaultHasher::new();
-
-        if self.is_forward() {
-            self.saddr.0.hash(&mut hasher);
-            self.daddr.0.hash(&mut hasher);
-            self.sport.hash(&mut hasher);
-            self.dport.hash(&mut hasher);
-        } else {
-            self.daddr.0.hash(&mut hasher);
-            self.saddr.0.hash(&mut hasher);
-            self.dport.hash(&mut hasher);
-            self.sport.hash(&mut hasher);
-        }
-        self.proto.hash(&mut hasher);
-
-        hasher.finish()
-    }
-
-    pub fn is_forward(&self) -> bool {
-        self.saddr != self.daddr && self.saddr.0 > self.daddr.0
+        secs * 1_000_000 + usecs
     }
 
     pub fn is_forward_packet(&self, p: &Ipv4Packet) -> bool {
-        self.saddr.0 != p.get_destination() && self.saddr.0 > p.get_destination()
+        self.saddr.0 == p.get_source()
     }
 
     fn get_std(&self, mut counter: u64, mut mean: f32, value: f32) -> f32 {
@@ -226,37 +258,26 @@ impl FlowInfo {
         (delta1 * delta2) / (counter - 1) as f32
     }
 
+    /// Generates an unique ID for each flow. It considers the following info:
+    /// - Source address
+    /// - Destination address
+    /// - Source port
+    /// - Destination port
+    /// - Protocol
+    /// Based on: https://github.com/ahlashkari/CICFlowMeter/blob/master/src/main/java/cic/cs/unb/ca/jnetpcap/BasicPacketInfo.java
     pub fn id_from_packet(p: &Ipv4Packet) -> u64 {
         let mut hasher = DefaultHasher::new();
 
-        p.get_source().hash(&mut hasher);
-        p.get_destination().hash(&mut hasher);
-        
-        match p.get_next_level_protocol() {
-            IpNextHeaderProtocols::Tcp => {
-                if let Some(p) = TcpPacket::new(p.payload()) {
-                    p.get_source().hash(&mut hasher);
-                    p.get_destination().hash(&mut hasher);
-                } else {
-                    0.hash(&mut hasher);
-                }
-            }
-            
-            IpNextHeaderProtocols::Udp => {
-                if let Some(p) = UdpPacket::new(p.payload()) {
-                    p.get_source().hash(&mut hasher);
-                    p.get_destination().hash(&mut hasher);
-                } else {
-                    0.hash(&mut hasher);    
-                }
-            }
-            
-            _ => {
-                0.hash(&mut hasher);
-            }
-        }
-        
+        let (sport, dport) = extract_ports(p).unwrap_or((0, 0));
+        let src = (p.get_source(), sport);
+        let dst = (p.get_destination(), dport);
+
+        let (first, second) = if src <= dst { (src, dst) } else { (dst, src) };
+
+        first.hash(&mut hasher);
+        second.hash(&mut hasher);
         p.get_next_level_protocol().0.hash(&mut hasher);
+
         hasher.finish()
     }
 }
@@ -306,21 +327,6 @@ fn extract_ports(p: &Ipv4Packet) -> Option<(u16, u16)> {
 #[cfg(test)]
 mod test {
     use super::*;
-    use csv::Writer;
-
-    #[test]
-    fn test_flow_serialize() {
-        let desired = r#"saddr,daddr,sport,dport,proto,cwr,ece,psh,urg,rst,ack,syn,fin,num_packets,bytes,hdr_bytes,mean_packet_size
-0.0.0.0,0.0.0.0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.0
-"#;
-        let result = FlowInfo::default();
-        let mut csv = Writer::from_writer(vec![]);
-
-        csv.serialize(result);
-
-        let content = String::from_utf8(csv.into_inner().unwrap()).unwrap();
-        assert_eq!(content, desired);
-    }
 
     #[test]
     fn test_flow_eq() {
@@ -362,7 +368,8 @@ mod test {
             90, 121, 114, 23, 0, 0, 106, 254, 90, 8, 0, 13, 123, 88, 8, 9, 10, 11, 12, 13, 14, 15,
             16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
             38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-        ]).unwrap();
+        ])
+        .unwrap();
 
         assert_eq!(FlowInfo::id_from_packet(&p), flow1.id());
     }

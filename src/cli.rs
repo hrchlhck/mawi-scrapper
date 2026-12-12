@@ -1,6 +1,6 @@
 use crate::parser;
-use crate::scrapper::{create_path, run};
 use crate::parser::utils::count_frames;
+use crate::scrapper::{create_path, run};
 
 use clap::{Parser, Subcommand};
 use log::info;
@@ -60,8 +60,8 @@ pub enum Program {
         output_path: PathBuf,
 
         /// Number of workers. Default: 4
-        #[arg(short='n', default_value_t=4)]
-        workers: usize
+        #[arg(short = 'n', default_value_t = 4)]
+        workers: usize,
     },
 }
 
@@ -197,11 +197,15 @@ impl Execute for CLI {
                 workers,
             } => {
                 let mut file = std::fs::File::open(&pcap_path).expect("Error opening file");
-                let n = count_frames(&file, count, workers);
-                
+                let n = count_frames(&file, count);
+
                 file.seek(std::io::SeekFrom::Start(0));
 
-                info!("Number of frames from {}: {}", pcap_path.to_str().unwrap(), n);
+                info!(
+                    "Number of frames from {}: {}",
+                    pcap_path.to_str().unwrap(),
+                    n
+                );
                 let (_, flow_info) = parser::parse_file(&file, count, n);
 
                 parser::serialize::serialize(output_path, flow_info);

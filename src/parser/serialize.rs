@@ -1,7 +1,7 @@
 use std::{collections::HashMap, fs::OpenOptions, path::PathBuf};
 
 use csv::{Writer, WriterBuilder};
-use log::error;
+use log::{error, info};
 
 use super::flag_counter::FlagCounter;
 use super::flow::FlowInfo;
@@ -12,16 +12,27 @@ pub fn serialize(output_path: PathBuf, data: Vec<FlowInfo>) {
         error!("Cannot serialize an empty vector.");
         return;
     }
+    let mut invalid_flows: usize = 0;
+    let total = data.len();
 
     if let Ok(mut w) = wtr.has_headers(false).from_path(&output_path) {
         // Writing headers
         w.write_record(data[0].get_fields()).unwrap();
 
         for v in data {
+            if v.num_packets == 1 {
+                invalid_flows += 1;
+                continue;
+            }
+
             w.serialize(v).unwrap();
         }
 
         w.flush().unwrap();
+        info!(
+            "Finished! Ignored {invalid_flows} ({:.2}%) flows",
+            (invalid_flows as f32 / total as f32) * 100.0
+        );
         return;
     } else if let Err(e) = wtr.from_path(&output_path) {
         error!("Unable to read file: {e}");

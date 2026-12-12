@@ -2,7 +2,7 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Fields, parse_macro_input};
 
-#[proc_macro_derive(GetFields, attributes(nested))]
+#[proc_macro_derive(GetFields, attributes(nested, skip))]
 pub fn derive_get_fields(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
 
@@ -18,6 +18,7 @@ pub fn derive_get_fields(input: TokenStream) -> TokenStream {
 
     let field_pushes: Vec<_> = fields
         .iter()
+        .filter(|f| !f.attrs.iter().any(|field| field.path().is_ident("skip")))
         .map(|f| {
             let ident = f.ident.as_ref().unwrap();
             let is_nested = f.attrs.iter().any(|field| field.path().is_ident("nested"));

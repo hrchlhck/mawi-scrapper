@@ -1,9 +1,10 @@
 pub mod flag_counter;
 pub mod flow;
+pub mod iat;
 pub mod quic;
 pub mod serialize;
-pub mod wrappers;
 pub mod utils;
+pub mod wrappers;
 
 use log::{debug, error, info};
 
@@ -17,8 +18,8 @@ use pcap_parser::traits::PcapReaderIterator;
 use pcap_parser::{LegacyPcapBlock, PcapBlockOwned};
 use pcap_parser::{Linktype, PcapError};
 
-use std::collections::{HashMap, HashSet};
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::{Add, Index};
@@ -40,18 +41,21 @@ where
     h.insert(k, current_val);
 }
 
-pub fn parse_file(f: &File, count: usize, total_size: usize) -> (PacketCounterWrapper, Vec<FlowInfo>) {
+pub fn parse_file(
+    f: &File,
+    count: usize,
+    total_size: usize,
+) -> (PacketCounterWrapper, Vec<FlowInfo>) {
     let has_break = count != 0;
 
     let mut reader = LegacyPcapReader::new(65536, f).expect("PcapNGReader");
     let mut counter: PacketCounterWrapper = PacketCounterWrapper::new();
 
-    let mut flow_idx: HashMap<u64, usize> = HashMap::new();
-    let mut flow_refs: Vec<FlowInfo> = Vec::new();
+    let mut flow_idx: HashMap<u64, usize> = HashMap::with_capacity(total_size);
+    let mut flow_refs: Vec<FlowInfo> = Vec::with_capacity(total_size);
 
     let mut blocks_read: usize = 0;
     let mut i: usize = 0;
-    let mut icmp_count = 0;
     let mut header = Linktype::NULL;
 
     'outer_loop: loop {
@@ -71,24 +75,21 @@ pub fn parse_file(f: &File, count: usize, total_size: usize) -> (PacketCounterWr
                                 break 'outer;
                             };
 
-                            let mut flow_info = FlowInfo::new(&pkt);
+                            let ts = FlowInfo::get_duration_us(&block);
                             let id = FlowInfo::id_from_packet(&pkt);
+                            let mut flow_info = FlowInfo::new(&pkt);
 
                             match flow_idx.entry(id) {
                                 Entry::Occupied(entry) => {
-                                    flow_refs[*entry.get()].update(&pkt);
+                                    flow_refs[*entry.get()].update(&pkt, ts);
                                 }
 
                                 Entry::Vacant(entry) => {
                                     let mut flow_info = FlowInfo::new(&pkt);
-                                    flow_info.update(&pkt);
+                                    flow_info.update(&pkt, ts);
                                     entry.insert(flow_refs.len());
                                     flow_refs.push(flow_info);
                                 }
-                            }
-
-                            if pkt.get_next_level_protocol() == IpNextHeaderProtocols::Icmp {
-                                icmp_count += 1;
                             }
 
                             if has_break && blocks_read == count {
@@ -112,7 +113,6 @@ pub fn parse_file(f: &File, count: usize, total_size: usize) -> (PacketCounterWr
         }
     }
 
-    info!("ICMP Count: {icmp_count}");
     return (counter, flow_refs);
 }
 
@@ -190,7 +190,7 @@ mod test {
         let f = OpenOptions::new().read(true).open("dump.raw.pcap").unwrap();
         let mut reader = LegacyPcapReader::new(65536, f).expect("PcapNGReader");
         let mut header = Linktype::NULL;
-        let mut temp: HashMap<u64, Vec<(Ipv4Packet, u32)>> = HashMap::new();
+        let mut temp: HashMap<u64, Vec<(Ipv4Packet, u64)>> = HashMap::new();
 
         loop {
             match reader.next() {
@@ -212,7 +212,7 @@ mod test {
 
                                 let v = (
                                     Ipv4Packet::owned(pkt.packet().to_vec()).unwrap(),
-                                    FlowInfo::get_duration(bytes),
+                                    FlowInfo::get_duration_us(&bytes),
                                 );
                                 temp.entry(flow_info.id()).or_default().push(v);
                             }
