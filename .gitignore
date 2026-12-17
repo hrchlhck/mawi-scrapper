@@ -5,4 +5,3 @@ dump*
 *.txt
 *.csv
 .vscode/
-mock*
